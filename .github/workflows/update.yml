@@ -1,0 +1,60 @@
+name: 영도 맛집 지도 - 자동 갱신 및 배포
+
+on:
+  schedule:
+    - cron: "0 19 * * 0"        # 매주 월요일 새벽 4시(한국 시간). 바꾸려면 README 참고
+  workflow_dispatch:             # Actions 탭에서 "Run workflow" 로 지금 바로 실행
+  push:
+    branches: [main]             # 파일을 고쳐 올리면 사이트도 다시 배포
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 도로 갱신 (OpenStreetMap, 25일에 한 번)
+        run: python scripts/update_roads.py
+      - name: 식당 갱신 (Google 지도)
+        env:
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          MAX_REQUESTS: "60"
+        run: python scripts/update_restaurants.py
+      - name: 바뀐 데이터 저장
+        run: |
+          git config user.name "yeongdo-map-bot"
+          git config user.email "yeongdo-map-bot@users.noreply.github.com"
+          git add site/data
+          if git diff --staged --quiet; then echo "바뀐 내용 없음"; else git commit -m "data: $(date -u +%F) 자동 갱신" && git push; fi
+
+  deploy:
+    needs: update
+    if: always() && (needs.update.result == 'success' || needs.update.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
